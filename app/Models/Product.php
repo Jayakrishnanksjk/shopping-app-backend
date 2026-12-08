@@ -197,7 +197,7 @@ class Product extends Model implements HasMedia
 
     public function getIsTrendingAttribute()
     {
-        return (!empty($this->attributes['is_trending']) || $this->trending_product()->exists()) ? 1 : 0;
+        return !empty($this->attributes['is_trending']) ? 1 : 0;
     }
 
     public function bestselling_product(): \Illuminate\Database\Eloquent\Relations\HasOne
@@ -207,7 +207,7 @@ class Product extends Model implements HasMedia
 
     public function getBestsellingAttribute()
     {
-        return (!empty($this->attributes['is_bestselling']) || !empty($this->attributes['bestselling']) || $this->bestselling_product()->exists()) ? 1 : 0;
+        return (!empty($this->attributes['is_bestselling']) || !empty($this->attributes['bestselling'])) ? 1 : 0;
     }
 
     public function getIsBestsellingAttribute()
