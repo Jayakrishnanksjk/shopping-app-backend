@@ -45,6 +45,7 @@ class OrderRepository extends BaseRepository
     protected $orderTransaction;
 
     protected $fieldSearchable = [
+        'id' => '=',
         'order_number' => 'like',
         'payment_method' => 'like',
         'orderStatus.name' => 'like',

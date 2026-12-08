@@ -79,7 +79,9 @@ class Product extends Model implements HasMedia
         'minimum_purchase_limit',
         'is_trending',
         'is_bestselling',
-        'badge_text'
+        'badge_text',
+        'is_custom_badge',
+        'custom_badges'
     ];
 
     protected $with = [
@@ -142,6 +144,8 @@ class Product extends Model implements HasMedia
         'maximum_purchase_limit' => 'integer',
         'minimum_purchase_limit' => 'integer',
         'is_trending' => 'integer',
+        'is_custom_badge' => 'integer',
+        'custom_badges' => 'array',
         'is_bestselling' => 'integer',
         'is_category_top' => 'integer',
         'badge_text' => 'string',
@@ -213,6 +217,28 @@ class Product extends Model implements HasMedia
 
     public function getBadgeAttribute()
     {
+        if (is_array($this->custom_badges)) {
+            foreach ($this->custom_badges as $badge) {
+                $enabled = !empty($badge['enabled']);
+                $name = isset($badge['name']) ? trim((string) $badge['name']) : '';
+                if ($enabled && $name !== '') {
+                    return (object) [
+                        'text' => strtoupper($name),
+                        'bg_color' => '#8B5CF6',
+                        'text_color' => '#FFFFFF'
+                    ];
+                }
+            }
+        }
+
+        if ((bool) $this->is_custom_badge && !empty(trim((string) $this->badge_text))) {
+            return (object) [
+                'text' => strtoupper(trim((string) $this->badge_text)),
+                'bg_color' => '#8B5CF6',
+                'text_color' => '#FFFFFF'
+            ];
+        }
+
         $is_trending = (bool) $this->is_trending;
         $is_bestselling = (bool) $this->bestselling;
 

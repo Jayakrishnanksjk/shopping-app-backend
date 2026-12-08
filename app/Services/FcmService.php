@@ -73,8 +73,25 @@ class FcmService
     {
         $notification = Notification::create($title, $body, $imageUrl ?: null);
         $message = CloudMessage::new()->withNotification($notification)->withData($data);
-        // High priority + default channel so Android shows even when app is closed.
-        $apns = ['payload' => ['aps' => ['mutable-content' => 1, 'sound' => 'default']]];
+        // High priority + default channel for Android; full APNs alert payload + headers for iOS.
+        $apns = [
+            'headers' => [
+                'apns-push-type' => 'alert',
+                'apns-priority' => '10',
+            ],
+            'payload' => [
+                'aps' => [
+                    'alert' => [
+                        'title' => $title,
+                        'body' => $body,
+                    ],
+                    'sound' => 'default',
+                    'badge' => 1,
+                    'content-available' => 1,
+                    'mutable-content' => 1,
+                ],
+            ],
+        ];
         if ($imageUrl) {
             $apns['fcm_options'] = ['image' => $imageUrl];
         }

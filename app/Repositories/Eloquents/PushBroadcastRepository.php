@@ -182,6 +182,15 @@ class PushBroadcastRepository extends BaseRepository
                 $data
             );
 
+            // Also push directly to registered iOS device tokens (iOS often fails topic subscription or requires direct APNs token delivery)
+            if ($fcm->isConfigured()) {
+                \App\Models\DeviceToken::where('is_active', true)
+                    ->where('platform', 'ios')
+                    ->chunkById(500, function ($rows) use ($fcm, $broadcast, $imageUrl, $data) {
+                        $fcm->sendToTokens($rows->pluck('token')->all(), $broadcast->title, $broadcast->body, $imageUrl, $data);
+                    });
+            }
+
             // In-app inbox copies for all users
             $this->storeInboxCopies($broadcast);
 

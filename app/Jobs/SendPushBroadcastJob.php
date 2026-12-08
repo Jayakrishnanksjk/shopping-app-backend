@@ -73,6 +73,15 @@ class SendPushBroadcastJob implements ShouldQueue
         // Real push via shared FCM topic 'all_users' (single dispatch to all subscribed devices)
         $topicResult = $fcm->sendToTopic(FcmService::ALL_USERS_TOPIC, $broadcast->title, $broadcast->body, $imageUrl, $data);
 
+        // Also push directly to registered iOS device tokens (iOS often fails topic subscription or requires direct APNs token delivery)
+        if ($fcm->isConfigured()) {
+            DeviceToken::where('is_active', true)
+                ->where('platform', 'ios')
+                ->chunkById(500, function ($rows) use ($fcm, $broadcast, $imageUrl, $data) {
+                    $fcm->sendToTokens($rows->pluck('token')->all(), $broadcast->title, $broadcast->body, $imageUrl, $data);
+                });
+        }
+
         // In-app inbox for logged-in users (existing GET /api/notifications keeps working).
         $this->storeInboxCopies($broadcast);
 
