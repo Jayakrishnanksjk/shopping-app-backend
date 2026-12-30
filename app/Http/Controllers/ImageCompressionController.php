@@ -7,27 +7,29 @@ use Illuminate\Support\Facades\File;
 
 class ImageCompressionController extends Controller
 {
-    private function getStorageRoot(): string
+    private function getScanRoots(): array
     {
-        return storage_path('app/public');
+        $candidates = [
+            'storage' => storage_path('app/public'),
+            'uploads' => public_path('uploads'),
+            'public_storage' => public_path('storage'),
+        ];
+
+        $roots = [];
+        $seenReal = [];
+        foreach ($candidates as $prefix => $dir) {
+            $real = is_dir($dir) ? realpath($dir) : false;
+            if ($real && !in_array($real, $seenReal, true)) {
+                $seenReal[] = $real;
+                $roots[$prefix] = $real;
+            }
+        }
+        return $roots;
     }
 
     public function scan()
     {
-        $root = $this->getStorageRoot();
-        if (!is_dir($root)) {
-            return response()->json([
-                'groups' => [
-                    'gt_5mb' => [],
-                    'gt_2mb' => [],
-                    'gt_1mb' => [],
-                    'gt_500kb' => [],
-                    'lte_500kb' => [],
-                ],
-                'total_count' => 0,
-            ]);
-        }
-
+        $roots = $this->getScanRoots();
         $groups = [
             'gt_5mb' => [],
             'gt_2mb' => [],
@@ -37,34 +39,38 @@ class ImageCompressionController extends Controller
         ];
 
         $extensions = ['jpg', 'jpeg', 'png', 'webp'];
-        $files = File::allFiles($root);
 
-        foreach ($files as $file) {
-            $ext = strtolower($file->getExtension());
-            if (!in_array($ext, $extensions, true)) {
-                continue;
-            }
+        foreach ($roots as $prefix => $root) {
+            $files = File::allFiles($root);
+            foreach ($files as $file) {
+                $ext = strtolower($file->getExtension());
+                if (!in_array($ext, $extensions, true)) {
+                    continue;
+                }
 
-            $size = $file->getSize();
-            $relativePath = str_replace('\\', '/', $file->getRelativePathname());
-            $item = [
-                'path' => $relativePath,
-                'filename' => $file->getFilename(),
-                'size' => $size,
-                'url' => asset('storage/' . $relativePath),
-                'has_backup' => file_exists($file->getPathname() . '.bak'),
-            ];
+                $size = $file->getSize();
+                $relativePath = str_replace('\\', '/', $file->getRelativePathname());
+                $urlPrefix = $prefix === 'uploads' ? 'uploads/' : 'storage/';
 
-            if ($size > 5 * 1024 * 1024) {
-                $groups['gt_5mb'][] = $item;
-            } elseif ($size > 2 * 1024 * 1024) {
-                $groups['gt_2mb'][] = $item;
-            } elseif ($size > 1 * 1024 * 1024) {
-                $groups['gt_1mb'][] = $item;
-            } elseif ($size > 500 * 1024) {
-                $groups['gt_500kb'][] = $item;
-            } else {
-                $groups['lte_500kb'][] = $item;
+                $item = [
+                    'path' => $prefix . ':' . $relativePath,
+                    'filename' => $file->getFilename(),
+                    'size' => $size,
+                    'url' => asset($urlPrefix . $relativePath),
+                    'has_backup' => file_exists($file->getPathname() . '.bak'),
+                ];
+
+                if ($size > 5 * 1024 * 1024) {
+                    $groups['gt_5mb'][] = $item;
+                } elseif ($size > 2 * 1024 * 1024) {
+                    $groups['gt_2mb'][] = $item;
+                } elseif ($size > 1 * 1024 * 1024) {
+                    $groups['gt_1mb'][] = $item;
+                } elseif ($size > 500 * 1024) {
+                    $groups['gt_500kb'][] = $item;
+                } else {
+                    $groups['lte_500kb'][] = $item;
+                }
             }
         }
 
@@ -85,16 +91,23 @@ class ImageCompressionController extends Controller
         ]);
 
         $quality = (int) ($request->input('quality', 82));
-        $root = realpath($this->getStorageRoot());
+        $roots = $this->getScanRoots();
         $results = [];
 
-        foreach ($request->input('paths') as $relativePath) {
+        foreach ($request->input('paths') as $rawPath) {
+            $prefix = 'storage';
+            $relativePath = $rawPath;
+            if (strpos($rawPath, ':') !== false) {
+                [$prefix, $relativePath] = explode(':', $rawPath, 2);
+            }
+
+            $root = $roots[$prefix] ?? ($roots['storage'] ?? null);
             $cleanRel = ltrim(str_replace(['\\', '..'], ['/', ''], $relativePath), '/');
             $fullPath = $root ? realpath($root . DIRECTORY_SEPARATOR . $cleanRel) : false;
 
             if (!$fullPath || !$root || strpos($fullPath, $root) !== 0 || !is_file($fullPath)) {
                 $results[] = [
-                    'path' => $relativePath,
+                    'path' => $rawPath,
                     'status' => 'failed',
                     'reason' => 'File not found or invalid path',
                 ];
@@ -107,7 +120,7 @@ class ImageCompressionController extends Controller
 
             if (!file_exists($backupPath) && !@copy($fullPath, $backupPath)) {
                 $results[] = [
-                    'path' => $relativePath,
+                    'path' => $rawPath,
                     'status' => 'failed',
                     'reason' => 'Failed to create .bak backup',
                 ];
@@ -151,7 +164,7 @@ class ImageCompressionController extends Controller
                 if ($compressedSize >= $originalSize) {
                     @unlink($tempPath);
                     $results[] = [
-                        'path' => $relativePath,
+                        'path' => $rawPath,
                         'status' => 'skipped',
                         'original_size' => $originalSize,
                         'compressed_size' => $originalSize,
@@ -168,7 +181,7 @@ class ImageCompressionController extends Controller
 
                 $savedPct = (int) round((($originalSize - $compressedSize) / $originalSize) * 100);
                 $results[] = [
-                    'path' => $relativePath,
+                    'path' => $rawPath,
                     'status' => 'success',
                     'original_size' => $originalSize,
                     'compressed_size' => $compressedSize,
@@ -182,7 +195,7 @@ class ImageCompressionController extends Controller
                     @copy($backupPath, $fullPath);
                 }
                 $results[] = [
-                    'path' => $relativePath,
+                    'path' => $rawPath,
                     'status' => 'failed',
                     'original_size' => $originalSize,
                     'reason' => $e->getMessage(),
