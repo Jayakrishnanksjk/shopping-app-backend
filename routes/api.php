@@ -342,6 +342,10 @@ Route::group(['middleware' => ['localization','auth:sanctum']], function () {
   // Attachments
   Route::post('attachment/deleteAll', 'App\Http\Controllers\AttachmentController@deleteAll')->middleware('can:attachment.destroy');
   Route::post('attachment/sync-cloudinary', 'App\Http\Controllers\AttachmentController@syncCloudinary')->middleware('can:attachment.create');
+  // Image compression (must stay above the attachment resource, or attachment/{id} catches the GET)
+  Route::get('attachment/compress/candidates', 'App\Http\Controllers\AttachmentCompressController@candidates')->middleware('can:attachment.create');
+  Route::post('attachment/compress', 'App\Http\Controllers\AttachmentCompressController@compress')->middleware('can:attachment.create');
+  Route::post('attachment/compress/restore', 'App\Http\Controllers\AttachmentCompressController@restore')->middleware('can:attachment.create');
   Route::apiResource('attachment', 'App\Http\Controllers\AttachmentController');
 
   // Blogs
