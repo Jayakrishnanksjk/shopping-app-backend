@@ -45,7 +45,15 @@ class Helpers
   public static function getCurrentRoleName()
   {
     if (self::isUserLogin()) {
-      return Auth::guard('api')->user()?->tokens->first()?->role_type ?? Auth::guard('api')->user()?->getRoleNames()->first();
+      // Asked many times per request, and an account can have hundreds of tokens
+      static $tokenRoles = null;
+      $tokenRoles ??= new \WeakMap();
+      $user = Auth::guard('api')->user();
+      if (!isset($tokenRoles[$user])) {
+        $tokenRoles[$user] = $user->tokens()->value('role_type') ?? '';
+      }
+
+      return $tokenRoles[$user] !== '' ? $tokenRoles[$user] : $user->getRoleNames()->first();
     }
   }
 
@@ -313,7 +321,8 @@ class Helpers
 
   public static function getStoreWiseLastThreeProductImages($store_id)
   {
-    return Product::where('store_id',$store_id)->whereNull('deleted_at')
+    // Only the thumbnails are needed, not everything a product normally loads
+    return (new Product)->newModelQuery()->where('store_id',$store_id)->whereNull('deleted_at')
       ->latest()->limit(3)->with('product_thumbnail')->get()
       ->pluck('product_thumbnail.original_url')
       ->toArray();
@@ -441,7 +450,7 @@ class Helpers
 
   public static function getTopSellingProducts($product)
   {
-    $orders_count = $product->withCount(['orders'])->get()->sum('orders_count');
+    $orders_count = Product::whereHas('orders')->exists();
     $product = $product->orderByDesc('orders_count');
     if (!$orders_count) {
       $product = (new Product)->newQuery();
@@ -624,7 +633,7 @@ class Helpers
 
   public static function getStoreOrderCount($store_id, $filter_by)
   {
-    return self::getCompleteOrderByStoreId($store_id, $filter_by)?->get()->count();
+    return self::getCompleteOrderByStoreId($store_id, $filter_by)?->count();
   }
 
   public static function countStoreOrderAmount($store_id, $filter_by)

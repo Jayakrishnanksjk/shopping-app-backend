@@ -57,12 +57,17 @@ class Setting extends Model implements HasMedia
             $values['general']['default_currency_id'] = $firstCurrency ? $firstCurrency->id : 1;
         }
 
-        $lightLogoImage = Attachment::find($values['general']['light_logo_image_id'] ?? null);
-        $darkLogoImage = Attachment::find($values['general']['dark_logo_image_id'] ?? null);
-        $faviconImage = Attachment::find($values['general']['favicon_image_id'] ?? null);
-        $tinyImage = Attachment::find($values['general']['tiny_logo_image_id'] ?? null);
+        $imageIds = [
+            $values['general']['light_logo_image_id'] ?? null,
+            $values['general']['dark_logo_image_id'] ?? null,
+            $values['general']['favicon_image_id'] ?? null,
+            $values['general']['tiny_logo_image_id'] ?? null,
+            $values['maintenance']['maintenance_image_id'] ?? null,
+        ];
+        $images = Attachment::findMany(array_unique(array_filter($imageIds)))->keyBy('id');
+        [$lightLogoImage, $darkLogoImage, $faviconImage, $tinyImage, $maintenanceImage]
+            = array_map(fn ($id) => $images->get($id), $imageIds);
         $defaultCurrency = Currency::find($values['general']['default_currency_id']);
-        $maintenanceImage = Attachment::find($values['maintenance']['maintenance_image_id'] ?? null);
 
         $values['general']['light_logo_image'] = $lightLogoImage;
         $values['general']['dark_logo_image'] = $darkLogoImage;

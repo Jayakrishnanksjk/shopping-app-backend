@@ -37,88 +37,61 @@ class BadgeRepository extends BaseRepository
         return Badge::class;
     }
 
-    public function getProduct($roleName)
+    /** How many rows have each value of $column, without loading the rows themselves */
+    private function countByColumn($model, $column)
     {
-        if ($roleName == RoleEnum::VENDOR) {
-           return $this->products->where('store_id',Helpers::getCurrentVendorStoreId());
-        }
-
-        return $this->products->whereNull('deleted_at')->get();
+        return $model->newQuery()->toBase()->select($column)->selectRaw('count(*) as total')
+            ->groupBy($column)->pluck('total', $column);
     }
 
     public function countProduct($user, $roleName)
     {
-        $products = $this->getProduct($roleName);
-        if ($this->isAuthorized($user, 'product.edit') ) {
+        if ($this->isAuthorized($user, 'product.edit')) {
+            $counts = $this->countByColumn($this->products, 'is_approved');
+            $approved = $counts->filter(fn ($total, $isApproved) => (int) $isApproved !== 0)->sum();
             return [
-                "total_products" => $products->count(),
-                "total_approved_products" => $products->where('is_approved', true)->count(),
-                "total_in_approved_products" => $products->where('is_approved', false)->count(),
+                "total_products" => $counts->sum(),
+                "total_approved_products" => $approved,
+                "total_in_approved_products" => $counts->sum() - $approved,
             ];
         }
-    }
-
-    public function getStore($roleName)
-    {
-        if ($roleName == RoleEnum::VENDOR) {
-            return $this->stores->findOrFail(Helpers::getCurrentVendorStoreId());
-        }
-
-        return $this->stores->whereNull('deleted_at')->get();
     }
 
     public function countStore($user, $roleName)
     {
-        $stores = $this->getStore($roleName);
         if ($this->isAuthorized($user, 'store.edit')) {
+            $counts = $this->countByColumn($this->stores, 'is_approved');
+            $approved = $counts->filter(fn ($total, $isApproved) => (int) $isApproved !== 0)->sum();
             return [
-                "total_stores" => $stores->count(),
-                "total_approved_stores" => $stores->where('is_approved',true)->count(),
-                "total_in_approved_stores" => $stores->where('is_approved',false)->count(),
+                "total_stores" => $counts->sum(),
+                "total_approved_stores" => $approved,
+                "total_in_approved_stores" => $counts->sum() - $approved,
             ];
         }
-    }
-
-    public function getRefund($roleName)
-    {
-        if ($roleName == RoleEnum::VENDOR) {
-            return $this->refunds->where('store_id', Helpers::getCurrentVendorStoreId());
-        }
-
-        return $this->refunds->whereNull('deleted_at')->get();
     }
 
     public function countRefund($user, $roleName)
     {
-        $refunds = $this->getRefund($roleName);
         if ($this->isAuthorized($user, 'refund.action')) {
+            $counts = $this->countByColumn($this->refunds, 'status');
             return [
-                "total_refunds" => $refunds->count(),
-                "total_pending_refunds" => $refunds->where('status', RequestEnum::PENDING)->count(),
-                "total_approved_refunds" => $refunds->where('status', RequestEnum::APPROVED)->count(),
-                "total_rejected_refunds" =>  $refunds->where('status', RequestEnum::REJECTED)->count(),
+                "total_refunds" => $counts->sum(),
+                "total_pending_refunds" => $counts->get(RequestEnum::PENDING, 0),
+                "total_approved_refunds" => $counts->get(RequestEnum::APPROVED, 0),
+                "total_rejected_refunds" => $counts->get(RequestEnum::REJECTED, 0),
             ];
         }
     }
 
-    public function getWithdrawRequest($roleName)
-    {
-        if ($roleName == RoleEnum::VENDOR) {
-            return $this->withdrawRequests->where('vendor_id', Helpers::getCurrentUserId());
-        }
-
-        return $this->withdrawRequests->whereNull('deleted_at')->get();
-    }
-
     public function countWithdrawRequest($user, $roleName)
     {
-        $withdrawRequests = $this->getWithdrawRequest($roleName);
         if ($this->isAuthorized($user, 'withdraw_request.action')) {
+            $counts = $this->countByColumn($this->withdrawRequests, 'status');
             return [
-                "total_withdraw_requests" => $withdrawRequests->count(),
-                "total_pending_withdraw_requests" => $withdrawRequests->where('status', RequestEnum::PENDING)->count(),
-                "total_approved_withdraw_requests" => $withdrawRequests->where('status', RequestEnum::APPROVED)->count(),
-                "total_rejected_withdraw_requests" => $withdrawRequests->where('status', RequestEnum::REJECTED)->count(),
+                "total_withdraw_requests" => $counts->sum(),
+                "total_pending_withdraw_requests" => $counts->get(RequestEnum::PENDING, 0),
+                "total_approved_withdraw_requests" => $counts->get(RequestEnum::APPROVED, 0),
+                "total_rejected_withdraw_requests" => $counts->get(RequestEnum::REJECTED, 0),
             ];
         }
     }

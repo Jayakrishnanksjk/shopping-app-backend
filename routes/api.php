@@ -325,6 +325,8 @@ Route::group(['middleware' => ['localization','auth:sanctum']], function () {
 
   // Orders
   Route::post('order/cancel', 'App\Http\Controllers\CancelOrderController@cancel');
+  // Above the resource, or order/{order} would catch it
+  Route::get('order/latest', 'App\Http\Controllers\OrderController@latest')->middleware('can:viewAny,App\Models\Order');
   Route::apiResource('order', 'App\Http\Controllers\OrderController');
   Route::post('checkout','App\Http\Controllers\CheckoutController@verifyCheckout');
   Route::put('order/{order_number}/refund-verify', 'App\Http\Controllers\OrderController@verifyRefund');

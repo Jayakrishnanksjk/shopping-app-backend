@@ -44,6 +44,18 @@ class OrderController extends Controller
         }
     }
 
+    /**
+     * Newest order only. The admin asks for this every few seconds to ring for
+     * new orders, so it must stay cheap: same filters as index(), no relations.
+     */
+    public function latest(Request $request)
+    {
+        $order = $this->filter($this->repository->whereNull('parent_id'), $request)
+            ->setEagerLoads([])->latest('id')->first(['id', 'order_number']);
+
+        return response()->json(['id' => $order?->id, 'order_number' => $order?->order_number]);
+    }
+
     
     public function store(CreateOrderRequest $request)
     {

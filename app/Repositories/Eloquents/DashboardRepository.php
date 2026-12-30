@@ -99,9 +99,9 @@ class DashboardRepository extends BaseRepository
 
     public function getTotalProducts($roleName)
     {
-        $products = Product::whereNull('deleted_at')->get();
+        $products = Product::whereNull('deleted_at');
         if ($roleName == RoleEnum::VENDOR) {
-            return $products->where('store_id', Helpers::getCurrentVendorStoreId())->count();
+            $products->where('store_id', Helpers::getCurrentVendorStoreId());
         }
 
         return $products->count();
@@ -119,7 +119,7 @@ class DashboardRepository extends BaseRepository
 
     public function getTotalWithdrawRequest()
     {
-        return WithdrawRequest::whereNull('deleted_at')->get()->count();
+        return WithdrawRequest::whereNull('deleted_at')->count();
     }
 
     public function getTotalUsers()

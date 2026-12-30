@@ -55,7 +55,8 @@ class User extends Authenticatable implements HasMedia
     ];
 
     protected $with = [
-        'profile_image'
+        'profile_image',
+        'roles'
     ];
 
     protected $withCount = [

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Helpers\Helpers;
+use App\Support\ProductBatch;
 use Laravel\Sanctum\HasApiTokens;
 use Spatie\MediaLibrary\HasMedia;
 use Illuminate\Database\Eloquent\Model;
@@ -178,6 +179,20 @@ class Product extends Model implements HasMedia
                 }
             }
         });
+    }
+
+    /** Lets products loaded together share their lookups, see ProductBatch */
+    public function newCollection(array $models = [])
+    {
+        ProductBatch::register($models);
+
+        return parent::newCollection($models);
+    }
+
+    /** True when the full products behind an id list are loaded or will be in the response */
+    private function usesFullRelation(string $relation): bool
+    {
+        return $this->relationLoaded($relation) || !in_array($relation, $this->getHidden(), true);
     }
 
     public function featured_product(): \Illuminate\Database\Eloquent\Relations\HasOne
@@ -430,34 +445,53 @@ class Product extends Model implements HasMedia
 
     public function getRelatedProductsAttribute()
     {
-        return collect($this->similar_products)->pluck('id')->all();
+        if ($this->usesFullRelation('similar_products')) {
+            return collect($this->similar_products)->pluck('id')->all();
+        }
+
+        return ProductBatch::for($this)->relatedIds($this);
     }
 
     public function getCrossSellProductsAttribute()
     {
-        return collect($this->cross_products)->pluck('id')->all();
+        if ($this->usesFullRelation('cross_products')) {
+            return collect($this->cross_products)->pluck('id')->all();
+        }
+
+        return ProductBatch::for($this)->crossSellIds($this);
     }
 
     public function getOrderAmountAttribute()
     {
         $request = app('request');
-        return (float) Helpers::countOrderAmount($this->id, $request->filter_by);
+        return ProductBatch::for($this)->orderAmount($this, $request->filter_by);
     }
 
     public function getOrdersCountAttribute()
     {
         $request = app('request');
-        return (int) Helpers::getOrderCount($this->id, $request->filter_by);
+        return ProductBatch::for($this)->orderCount($this, $request->filter_by);
     }
 
     public function getReviewRatingsAttribute()
     {
-        return Helpers::getReviewRatings($this->id);
+        $ratings = $this->batchedReviews()->countBy('rating');
+
+        return array_map(fn ($rating) => $ratings->get($rating, 0), range(1, 5));
     }
 
     public function getRatingCountAttribute()
     {
-        return $this->reviews->avg('rating');
+        return $this->batchedReviews()->avg('rating');
+    }
+
+    private function batchedReviews()
+    {
+        if (!$this->relationLoaded('reviews')) {
+            ProductBatch::for($this)->loadReviews();
+        }
+
+        return $this->reviews;
     }
 
     public function getCanReviewAttribute()
@@ -472,7 +506,7 @@ class Product extends Model implements HasMedia
     public function getUserReviewAttribute()
     {
         if (Helpers::isUserLogin()) {
-            return Helpers::user_review(Helpers::getCurrentUserId(), $this->id);
+            return $this->batchedReviews()->firstWhere('consumer_id', Helpers::getCurrentUserId());
         }
     }
 
