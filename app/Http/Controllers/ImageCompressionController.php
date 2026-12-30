@@ -10,9 +10,8 @@ class ImageCompressionController extends Controller
     private function getScanRoots(): array
     {
         $candidates = [
+            'public' => public_path(),
             'storage' => storage_path('app/public'),
-            'uploads' => public_path('uploads'),
-            'public_storage' => public_path('storage'),
         ];
 
         $roots = [];
@@ -50,7 +49,7 @@ class ImageCompressionController extends Controller
 
                 $size = $file->getSize();
                 $relativePath = str_replace('\\', '/', $file->getRelativePathname());
-                $urlPrefix = $prefix === 'uploads' ? 'uploads/' : 'storage/';
+                $urlPrefix = $prefix === 'public' ? '' : 'storage/';
 
                 $item = [
                     'path' => $prefix . ':' . $relativePath,
