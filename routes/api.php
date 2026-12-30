@@ -382,6 +382,8 @@ Route::group(['middleware' => ['localization','auth:sanctum']], function () {
   ]);
   Route::post('offer-banner/deleteAll', 'App\Http\Controllers\OfferBannerController@deleteAll')->middleware('can:offer_banner.destroy');
   Route::put('offer-banner/{id}/{status}', 'App\Http\Controllers\OfferBannerController@status')->middleware('can:offer_banner.edit');
+  Route::get('image-compressor/scan', 'App\Http\Controllers\ImageCompressionController@scan');
+  Route::post('image-compressor/compress', 'App\Http\Controllers\ImageCompressionController@compress');
 
   // Push Broadcasts (admin "Notifications" tab: title + subtitle + image + schedule)
   Route::apiResource('push-broadcast', 'App\Http\Controllers\PushBroadcastController');
