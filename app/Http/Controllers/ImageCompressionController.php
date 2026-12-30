@@ -2,11 +2,17 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Attachment;
+use App\Services\StorageImageCompressor;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use RuntimeException;
 
 class ImageCompressionController extends Controller
 {
+    const EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp'];
+
     private function getScanRoots(): array
     {
         $candidates = [
@@ -15,20 +21,19 @@ class ImageCompressionController extends Controller
         ];
 
         $roots = [];
-        $seenReal = [];
         foreach ($candidates as $prefix => $dir) {
             $real = is_dir($dir) ? realpath($dir) : false;
-            if ($real && !in_array($real, $seenReal, true)) {
-                $seenReal[] = $real;
+            if ($real && !in_array($real, $roots, true)) {
                 $roots[$prefix] = $real;
             }
         }
+
         return $roots;
     }
 
     public function scan()
     {
-        $roots = $this->getScanRoots();
+        clearstatcache();
         $groups = [
             'gt_5mb' => [],
             'gt_2mb' => [],
@@ -36,44 +41,27 @@ class ImageCompressionController extends Controller
             'gt_500kb' => [],
             'lte_500kb' => [],
         ];
+        $totalCount = 0;
 
-        $extensions = ['jpg', 'jpeg', 'png', 'webp'];
-
-        foreach ($roots as $prefix => $root) {
-            $files = File::allFiles($root);
-            foreach ($files as $file) {
-                $ext = strtolower($file->getExtension());
-                if (!in_array($ext, $extensions, true)) {
+        foreach ($this->getScanRoots() as $prefix => $root) {
+            foreach (File::allFiles($root) as $file) {
+                // Also leaves out the .bak files themselves
+                if (!in_array(strtolower($file->getExtension()), self::EXTENSIONS, true)) {
                     continue;
                 }
 
-                $size = $file->getSize();
                 $relativePath = str_replace('\\', '/', $file->getRelativePathname());
                 $urlPrefix = $prefix === 'public' ? '' : 'storage/';
-
                 $item = [
                     'path' => $prefix . ':' . $relativePath,
                     'filename' => $file->getFilename(),
-                    'size' => $size,
                     'url' => asset($urlPrefix . $relativePath),
-                    'has_backup' => file_exists($file->getPathname() . '.bak'),
-                ];
+                ] + $this->fileState($file->getPathname());
 
-                if ($size > 5 * 1024 * 1024) {
-                    $groups['gt_5mb'][] = $item;
-                } elseif ($size > 2 * 1024 * 1024) {
-                    $groups['gt_2mb'][] = $item;
-                } elseif ($size > 1 * 1024 * 1024) {
-                    $groups['gt_1mb'][] = $item;
-                } elseif ($size > 500 * 1024) {
-                    $groups['gt_500kb'][] = $item;
-                } else {
-                    $groups['lte_500kb'][] = $item;
-                }
+                $groups[$this->groupFor($item['size'])][] = $item;
+                $totalCount++;
             }
         }
-
-        $totalCount = count($groups['gt_5mb']) + count($groups['gt_2mb']) + count($groups['gt_1mb']) + count($groups['gt_500kb']) + count($groups['lte_500kb']);
 
         return response()->json([
             'groups' => $groups,
@@ -81,30 +69,87 @@ class ImageCompressionController extends Controller
         ]);
     }
 
-    public function compress(Request $request)
+    public function compress(Request $request, StorageImageCompressor $compressor)
     {
         $request->validate([
             'paths' => ['required', 'array', 'min:1'],
             'paths.*' => ['required', 'string'],
             'quality' => ['nullable', 'integer', 'min:40', 'max:95'],
         ]);
+        $quality = (int) $request->input('quality', 82);
 
-        $quality = (int) ($request->input('quality', 82));
-        $roots = $this->getScanRoots();
+        return $this->each($request, function (string $fullPath) use ($compressor, $quality) {
+            $originalSize = filesize($fullPath);
+            $backupPath = $fullPath . '.bak';
+            $tempPath = $fullPath . '.tmp_' . uniqid();
+
+            try {
+                $skipReason = $compressor->compress($fullPath, $tempPath, $quality);
+                if ($skipReason) {
+                    $this->dropPointlessBackup($fullPath, $backupPath);
+
+                    return [
+                        'status' => 'skipped',
+                        'original_size' => $originalSize,
+                        'compressed_size' => $originalSize,
+                        'saved_percent' => 0,
+                        'reason' => $skipReason,
+                    ];
+                }
+
+                // The first original is kept, even after compressing again
+                if (!is_file($backupPath)) {
+                    $this->copyFile($fullPath, $backupPath);
+                }
+                $this->swap($tempPath, $fullPath);
+            } finally {
+                if (is_file($tempPath)) {
+                    @unlink($tempPath);
+                }
+            }
+
+            $compressedSize = filesize($fullPath);
+
+            return [
+                'status' => 'success',
+                'original_size' => $originalSize,
+                'compressed_size' => $compressedSize,
+                'saved_percent' => (int) round(($originalSize - $compressedSize) / $originalSize * 100),
+            ];
+        });
+    }
+
+    /** Puts the .bak original back in place of the compressed image */
+    public function restore(Request $request)
+    {
+        $request->validate([
+            'paths' => ['required', 'array', 'min:1'],
+            'paths.*' => ['required', 'string'],
+        ]);
+
+        return $this->each($request, function (string $fullPath) {
+            $backupPath = $fullPath . '.bak';
+            if (!is_file($backupPath)) {
+                throw new RuntimeException('No backup exists for this image');
+            }
+            if (!@getimagesize($backupPath)) {
+                throw new RuntimeException('The backup is damaged, so the current image was kept');
+            }
+            $this->swap($backupPath, $fullPath);
+
+            return ['status' => 'restored', 'restored_size' => filesize($fullPath)];
+        });
+    }
+
+    /** Runs $work on each requested image. One bad image never stops the rest. */
+    private function each(Request $request, callable $work)
+    {
+        @set_time_limit(300);
         $results = [];
 
         foreach ($request->input('paths') as $rawPath) {
-            $prefix = 'storage';
-            $relativePath = $rawPath;
-            if (strpos($rawPath, ':') !== false) {
-                [$prefix, $relativePath] = explode(':', $rawPath, 2);
-            }
-
-            $root = $roots[$prefix] ?? ($roots['storage'] ?? null);
-            $cleanRel = ltrim(str_replace(['\\', '..'], ['/', ''], $relativePath), '/');
-            $fullPath = $root ? realpath($root . DIRECTORY_SEPARATOR . $cleanRel) : false;
-
-            if (!$fullPath || !$root || strpos($fullPath, $root) !== 0 || !is_file($fullPath)) {
+            $fullPath = $this->resolve($rawPath);
+            if (!$fullPath) {
                 $results[] = [
                     'path' => $rawPath,
                     'status' => 'failed',
@@ -113,95 +158,114 @@ class ImageCompressionController extends Controller
                 continue;
             }
 
-            $originalSize = filesize($fullPath);
-            $backupPath = $fullPath . '.bak';
-            $tempPath = $fullPath . '.tmp_' . uniqid();
-
-            if (!file_exists($backupPath) && !@copy($fullPath, $backupPath)) {
-                $results[] = [
-                    'path' => $rawPath,
-                    'status' => 'failed',
-                    'reason' => 'Failed to create .bak backup',
-                ];
-                continue;
-            }
-
             try {
-                $raw = @file_get_contents($fullPath);
-                $img = $raw ? @imagecreatefromstring($raw) : false;
-                if (!$img) {
-                    throw new \RuntimeException('Unreadable source image');
-                }
-
-                $origInfo = @getimagesize($fullPath);
-                $mime = $origInfo['mime'] ?? 'image/jpeg';
-
-                $savedOk = false;
-                if ($mime === 'image/png') {
-                    imagesavealpha($img, true);
-                    $pngLevel = (int) round((100 - $quality) / 11);
-                    $savedOk = @imagepng($img, $tempPath, max(0, min(9, $pngLevel)));
-                } elseif ($mime === 'image/webp' && function_exists('imagewebp')) {
-                    $savedOk = @imagewebp($img, $tempPath, $quality);
-                } else {
-                    $savedOk = @imagejpeg($img, $tempPath, $quality);
-                }
-                imagedestroy($img);
-
-                if (!$savedOk || !is_file($tempPath) || filesize($tempPath) === 0) {
-                    throw new \RuntimeException('Compression output empty');
-                }
-
-                $compInfo = @getimagesize($tempPath);
-                $compImg = @imagecreatefromstring(@file_get_contents($tempPath));
-                if (!$compInfo || ($compInfo[0] ?? 0) <= 0 || ($compInfo[1] ?? 0) <= 0 || !$compImg) {
-                    throw new \RuntimeException('Compressed image failed integrity validation');
-                }
-                imagedestroy($compImg);
-
-                $compressedSize = filesize($tempPath);
-                if ($compressedSize >= $originalSize) {
-                    @unlink($tempPath);
-                    $results[] = [
-                        'path' => $rawPath,
-                        'status' => 'skipped',
-                        'original_size' => $originalSize,
-                        'compressed_size' => $originalSize,
-                        'saved_percent' => 0,
-                        'reason' => 'Already optimal (compressed size not smaller)',
-                    ];
-                    continue;
-                }
-
-                if (!@rename($tempPath, $fullPath)) {
-                    @copy($backupPath, $fullPath);
-                    throw new \RuntimeException('Failed to replace original; restored from backup');
-                }
-
-                $savedPct = (int) round((($originalSize - $compressedSize) / $originalSize) * 100);
-                $results[] = [
-                    'path' => $rawPath,
-                    'status' => 'success',
-                    'original_size' => $originalSize,
-                    'compressed_size' => $compressedSize,
-                    'saved_percent' => $savedPct,
-                ];
+                $result = $work($fullPath);
             } catch (\Throwable $e) {
-                if (is_file($tempPath)) {
-                    @unlink($tempPath);
-                }
-                if (file_exists($backupPath) && (!is_file($fullPath) || filesize($fullPath) === 0)) {
-                    @copy($backupPath, $fullPath);
-                }
-                $results[] = [
-                    'path' => $rawPath,
-                    'status' => 'failed',
-                    'original_size' => $originalSize,
-                    'reason' => $e->getMessage(),
-                ];
+                $result = ['status' => 'failed', 'reason' => $e->getMessage()];
             }
+
+            clearstatcache();
+            $state = $this->fileState($fullPath);
+            if (in_array($result['status'], ['success', 'restored'], true)) {
+                $this->updateMediaLibrarySize($rawPath, $state['size']);
+            }
+            $results[] = ['path' => $rawPath] + $result + ['file' => $state];
         }
 
         return response()->json(['results' => $results]);
+    }
+
+    /** Only existing images inside the scanned folders */
+    private function resolve(string $rawPath): ?string
+    {
+        [$prefix, $relativePath] = strpos($rawPath, ':') !== false
+            ? explode(':', $rawPath, 2)
+            : ['storage', $rawPath];
+
+        $root = $this->getScanRoots()[$prefix] ?? null;
+        $fullPath = $root && strpos($relativePath, "\0") === false
+            ? realpath($root . DIRECTORY_SEPARATOR . $relativePath)
+            : false;
+
+        $allowed = $fullPath
+            && strpos($fullPath, $root . DIRECTORY_SEPARATOR) === 0
+            && is_file($fullPath)
+            && in_array(strtolower(pathinfo($fullPath, PATHINFO_EXTENSION)), self::EXTENSIONS, true);
+
+        return $allowed ? $fullPath : null;
+    }
+
+    private function fileState(string $fullPath): array
+    {
+        $size = filesize($fullPath);
+        $backupSize = is_file($fullPath . '.bak') ? filesize($fullPath . '.bak') : null;
+
+        // Older versions also backed up images they then skipped. A same-size
+        // backup is that same image, so there is nothing to restore.
+        $hasBackup = $backupSize !== null && $backupSize !== $size;
+
+        return [
+            'size' => $size,
+            'modified' => filemtime($fullPath),
+            'has_backup' => $hasBackup,
+            'backup_size' => $hasBackup ? $backupSize : null,
+        ];
+    }
+
+    private function groupFor(int $size): string
+    {
+        $mb = 1024 * 1024;
+
+        return match (true) {
+            $size > 5 * $mb => 'gt_5mb',
+            $size > 2 * $mb => 'gt_2mb',
+            $size > $mb => 'gt_1mb',
+            $size > 500 * 1024 => 'gt_500kb',
+            default => 'lte_500kb',
+        };
+    }
+
+    private function copyFile(string $from, string $to): void
+    {
+        if (!@copy($from, $to) || filesize($to) !== filesize($from)) {
+            @unlink($to);
+            throw new RuntimeException('Could not create the .bak backup. Check disk space and folder permissions');
+        }
+    }
+
+    /** rename() swaps the file in one step, so visitors never get half an image */
+    private function swap(string $from, string $to): void
+    {
+        @chmod($from, fileperms($to) & 0777);
+        if (!@rename($from, $to)) {
+            throw new RuntimeException('Could not replace the image. Check folder permissions');
+        }
+        clearstatcache();
+    }
+
+    /** Removes a backup only when it is byte for byte the image itself */
+    private function dropPointlessBackup(string $fullPath, string $backupPath): void
+    {
+        if (is_file($backupPath)
+            && filesize($backupPath) === filesize($fullPath)
+            && hash_file('sha256', $backupPath) === hash_file('sha256', $fullPath)) {
+            @unlink($backupPath);
+        }
+    }
+
+    /** Media Library shows the size stored in the database, so keep it in step */
+    private function updateMediaLibrarySize(string $rawPath, int $size): void
+    {
+        if (!preg_match('~^(?:storage:)?(\d+)/([^/]+)$~', $rawPath, $match)) {
+            return;
+        }
+        try {
+            DB::table((new Attachment)->getTable())
+                ->where('id', $match[1])
+                ->where('file_name', $match[2])
+                ->update(['size' => $size]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 }
